@@ -9,6 +9,7 @@ use tracing::{debug, error, info};
 
 use super::KeyFlow;
 use crate::AppEvent;
+use crate::app::apply_search_filter_to_explorer;
 use crate::async_ssh_client::HostFile;
 use crate::ui::file_explorer::filter_connection_indices;
 use crate::{
@@ -257,22 +258,17 @@ pub async fn handle_file_explorer_key<B: Backend + Write>(
                         query.push(c);
                     }
 
-                    // Apply filter and select first match
+                    // Apply the filter and select its first visible entry.
+                    // Guard on the *filtered* view: a query with no matches
+                    // empties `filtered_files` while `files` still holds `../`.
                     match active_pane {
-                        ActivePane::Left => {
-                            left_explorer.set_search_filter(Some(search.query().to_string()));
-                            // Select first match if available
-                            if !left_explorer.files().is_empty() {
-                                left_explorer.set_selected_idx(0);
-                            }
-                        }
-                        ActivePane::Right => {
-                            remote_explorer.set_search_filter(Some(search.query().to_string()));
-                            // Select first match if available
-                            if !remote_explorer.files().is_empty() {
-                                remote_explorer.set_selected_idx(0);
-                            }
-                        }
+                        ActivePane::Left => left_explorer
+                            .apply_search_filter(Some(search.query().to_string()), true),
+                        ActivePane::Right => apply_search_filter_to_explorer(
+                            remote_explorer,
+                            Some(search.query().to_string()),
+                            true,
+                        ),
                     }
                     app.mark_redraw();
                     return KeyFlow::Continue;
@@ -290,18 +286,13 @@ pub async fn handle_file_explorer_key<B: Backend + Write>(
                         Some(search.query().to_string())
                     };
 
+                    let select_first = !search.query().is_empty();
                     match active_pane {
                         ActivePane::Left => {
-                            left_explorer.set_search_filter(filter);
-                            if !search.query().is_empty() && !left_explorer.files().is_empty() {
-                                left_explorer.set_selected_idx(0);
-                            }
+                            left_explorer.apply_search_filter(filter, select_first);
                         }
                         ActivePane::Right => {
-                            remote_explorer.set_search_filter(filter);
-                            if !search.query().is_empty() && !remote_explorer.files().is_empty() {
-                                remote_explorer.set_selected_idx(0);
-                            }
+                            apply_search_filter_to_explorer(remote_explorer, filter, select_first);
                         }
                     }
                     app.mark_redraw();

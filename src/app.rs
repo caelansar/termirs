@@ -56,6 +56,25 @@ pub enum LeftExplorer {
     Remote(ratatui_async_explorer::FileExplorer<crate::filesystem::SftpFileSystem>),
 }
 
+/// Apply a search filter and optionally keep the cursor on the first visible
+/// entry.
+///
+/// `FileExplorer::set_selected_idx` asserts against `filtered_files()`, **not**
+/// `files()`. A query with no matches leaves `filtered_files` empty while
+/// `files` is still populated (at least the `../` entry), so calling
+/// `set_selected_idx(0)` behind a `files()` guard aborts the TUI. Always check
+/// the filtered view before touching the selection.
+pub(crate) fn apply_search_filter_to_explorer<F: ratatui_async_explorer::FileSystem>(
+    explorer: &mut ratatui_async_explorer::FileExplorer<F>,
+    filter: Option<String>,
+    select_first: bool,
+) {
+    explorer.set_search_filter(filter);
+    if select_first && !explorer.filtered_files().is_empty() {
+        explorer.set_selected_idx(0);
+    }
+}
+
 impl LeftExplorer {
     /// Get the current file/directory
     pub fn current(&self) -> &ratatui_async_explorer::File {
@@ -97,7 +116,19 @@ impl LeftExplorer {
         }
     }
 
-    /// Get all files in the current directory
+    /// Apply a filter and, if requested, select its first visible entry.
+    pub fn apply_search_filter(&mut self, filter: Option<String>, select_first: bool) {
+        match self {
+            LeftExplorer::Local(explorer) => {
+                apply_search_filter_to_explorer(explorer, filter, select_first);
+            }
+            LeftExplorer::Remote(explorer) => {
+                apply_search_filter_to_explorer(explorer, filter, select_first);
+            }
+        }
+    }
+
+    /// Get all files in the current directory, ignoring any search filter
     pub fn files(&self) -> &[ratatui_async_explorer::File] {
         match self {
             LeftExplorer::Local(explorer) => explorer.files(),
@@ -105,8 +136,29 @@ impl LeftExplorer {
         }
     }
 
-    /// Set selected index
+    /// Get the entries currently visible in the filtered view.
+    ///
+    /// This is the list `set_selected_idx` validates against. Never use
+    /// `files()` as a bounds check for the selection.
+    pub fn filtered_files(&self) -> &[ratatui_async_explorer::File] {
+        match self {
+            LeftExplorer::Local(explorer) => explorer.filtered_files(),
+            LeftExplorer::Remote(explorer) => explorer.filtered_files(),
+        }
+    }
+
+    /// Set selected index, clamped to the current filtered view.
+    ///
+    /// The upstream explorer asserts `selected < filtered_files.len()`. An
+    /// empty filtered view has no selectable entry, so leave the selection
+    /// untouched instead of propagating an out-of-bounds index into the
+    /// assertion.
     pub fn set_selected_idx(&mut self, idx: usize) {
+        let visible = self.filtered_files().len();
+        if visible == 0 {
+            return;
+        }
+        let idx = idx.min(visible - 1);
         match self {
             LeftExplorer::Local(explorer) => explorer.set_selected_idx(idx),
             LeftExplorer::Remote(explorer) => explorer.set_selected_idx(idx),
@@ -932,6 +984,8 @@ impl<B: Backend + Write> App<B> {
             left_pane,
             left_explorer,
             left_session,
+            remote_explorer,
+            search,
             ..
         } = &mut self.mode
         {
@@ -960,6 +1014,12 @@ impl<B: Backend + Write> App<B> {
                     }
                     *left_pane = FileExplorerPane::Local;
                     *left_explorer = LeftExplorer::Local(local_explorer);
+                    // The new explorer is a fresh instance for a different
+                    // directory. Any filter/search state from the old source
+                    // is stale and must not leak into it.
+                    search.deactivate();
+                    left_explorer.set_search_filter(None);
+                    remote_explorer.set_search_filter(None);
                     self.needs_redraw = true;
                 }
                 Err(e) => {
@@ -977,6 +1037,8 @@ impl<B: Backend + Write> App<B> {
             left_pane,
             left_explorer,
             left_session,
+            remote_explorer,
+            search,
             ssh_connection: right_conn,
             ..
         } = &mut self.mode
@@ -999,6 +1061,11 @@ impl<B: Backend + Write> App<B> {
             // Switch left pane to SSH connection
             match Self::setup_left_ssh_pane(&conn, left_pane, left_explorer, left_session).await {
                 Ok(()) => {
+                    // Keep the app-level search state in sync with the freshly
+                    // created explorer for the new SSH source.
+                    search.deactivate();
+                    left_explorer.set_search_filter(None);
+                    remote_explorer.set_search_filter(None);
                     self.needs_redraw = true;
                 }
                 Err(e) => {
@@ -1017,6 +1084,8 @@ impl<B: Backend + Write> App<B> {
             channel,
             ssh_session,
             left_pane,
+            left_explorer,
+            search,
             ..
         } = &mut self.mode
         {
@@ -1067,6 +1136,11 @@ impl<B: Backend + Write> App<B> {
                             *channel = Some(new_channel);
                             *ssh_session = new_ssh_session;
                             *ssh_connection = conn;
+                            // The right pane now uses a fresh explorer; drop
+                            // search state tied to the previous source.
+                            search.deactivate();
+                            left_explorer.set_search_filter(None);
+                            remote_explorer.set_search_filter(None);
                             self.needs_redraw = true;
                         }
                         Err(e) => {
@@ -2090,5 +2164,89 @@ impl<B: Backend + Write> App<B> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui_async_explorer::{FileExplorer, LocalFileSystem};
+    use std::sync::Arc;
+
+    fn fixture_dir(files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        for name in files {
+            std::fs::write(dir.path().join(name), b"data").expect("write fixture file");
+        }
+        dir
+    }
+
+    async fn local_left_explorer(path: &std::path::Path) -> LeftExplorer {
+        let explorer = FileExplorer::with_fs(
+            Arc::new(LocalFileSystem),
+            path.to_string_lossy().into_owned(),
+        )
+        .await
+        .expect("create local explorer");
+        LeftExplorer::Local(explorer)
+    }
+
+    /// Regression for the reported panic: switch the left pane source, then
+    /// search for a query that matches nothing on the new source.
+    ///
+    /// The key handler used to guard `set_selected_idx(0)` with
+    /// `files().is_empty()`. After a no-match filter `files()` still contains
+    /// the `../` entry, but `filtered_files` is empty, so the upstream
+    /// assertion `selected < filtered_files.len()` aborted the process.
+    #[tokio::test]
+    async fn search_with_no_matches_after_source_switch_does_not_panic() {
+        let old_source = fixture_dir(&["alpha.txt", "beta.txt"]);
+        let new_source = fixture_dir(&["gamma.txt"]);
+
+        let mut explorer = local_left_explorer(old_source.path()).await;
+        assert!(!explorer.files().is_empty());
+
+        // `switch_left_pane_to_local` / `switch_left_pane_to_ssh` install a
+        // brand-new explorer for the selected source.
+        explorer = local_left_explorer(new_source.path()).await;
+
+        explorer.apply_search_filter(Some("no-such-file-xyz".to_string()), true);
+
+        // Exactly the state that used to trip the assertion: unfiltered list
+        // non-empty, filtered view empty.
+        assert!(!explorer.files().is_empty());
+        assert!(explorer.filtered_files().is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_selects_first_visible_entry_and_clear_restores_view() {
+        let dir = fixture_dir(&["alpha.txt", "beta.txt"]);
+        let mut explorer = local_left_explorer(dir.path()).await;
+        let total = explorer.filtered_files().len();
+
+        explorer.apply_search_filter(Some("beta".to_string()), true);
+        assert_eq!(explorer.filtered_files().len(), 1);
+        assert_eq!(explorer.current().name(), "beta.txt");
+
+        explorer.apply_search_filter(None, false);
+        assert_eq!(explorer.filtered_files().len(), total);
+    }
+
+    #[tokio::test]
+    async fn set_selected_idx_stays_in_bounds_of_filtered_view() {
+        let dir = fixture_dir(&["alpha.txt", "beta.txt", "gamma.txt"]);
+        let mut explorer = local_left_explorer(dir.path()).await;
+
+        explorer.apply_search_filter(Some("alpha".to_string()), false);
+        assert_eq!(explorer.filtered_files().len(), 1);
+
+        // An out-of-range index used to panic inside the upstream crate.
+        explorer.set_selected_idx(usize::MAX);
+        assert_eq!(explorer.current().name(), "alpha.txt");
+
+        // With no visible entries there is no valid index at all.
+        explorer.apply_search_filter(Some("nothing-matches".to_string()), false);
+        explorer.set_selected_idx(0);
+        assert!(explorer.filtered_files().is_empty());
     }
 }
