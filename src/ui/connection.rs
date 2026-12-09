@@ -282,6 +282,19 @@ pub fn resolve_visible_selection(
     visible.get(clamped).copied()
 }
 
+/// Connection highlighted by a row in the live-filtered connection list.
+///
+/// Returns `None` when the query matches nothing, so callers cannot fall back
+/// to the first connection and act on a result the user never saw.
+pub fn selected_connection_from<'a>(
+    conns: &'a [Connection],
+    selected: usize,
+    query: &str,
+) -> Option<&'a Connection> {
+    let index = resolve_visible_selection(conns, None, query, selected)?;
+    conns.get(index)
+}
+
 pub fn draw_connection_list(
     area: Rect,
     conns: &[Connection],
@@ -511,6 +524,61 @@ mod tests {
             vec![0, 2, 3]
         );
         assert_eq!(resolve_visible_selection(&conns, Some("2"), "", 1), Some(2));
+    }
+
+    #[test]
+    fn test_typing_filters_immediately_without_enter() {
+        use crate::key_event::table_handler::handle_search_keys;
+        use crate::ui::table::TableListState;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let conns = fixture();
+        let mut state = TableListState::from_parts(3, crate::SearchState::new_on());
+
+        for ch in "prod".chars() {
+            assert!(handle_search_keys(
+                &mut state,
+                KeyEvent::from(KeyCode::Char(ch))
+            ));
+        }
+
+        // No Enter needed: the query and the visible list are already in sync.
+        assert_eq!(state.search.query(), "prod");
+        assert_eq!(
+            visible_connection_indices(&conns, None, state.search.query()),
+            vec![1, 2]
+        );
+        assert_eq!(state.selected, 0);
+        assert_eq!(
+            selected_connection_from(&conns, state.selected, state.search.query())
+                .map(|c| c.display_name.as_str()),
+            Some("Beta")
+        );
+    }
+
+    #[test]
+    fn test_selected_connection_from_live_query() {
+        let conns = fixture();
+
+        // Empty query keeps the plain list selection.
+        assert_eq!(
+            selected_connection_from(&conns, 0, "").map(|c| c.display_name.as_str()),
+            Some("Alpha")
+        );
+
+        // A live query maps the highlighted view row to the right connection.
+        assert_eq!(
+            selected_connection_from(&conns, 1, "prod").map(|c| c.display_name.as_str()),
+            Some("Gamma")
+        );
+
+        // No results means no selectable connection, never a fallback to [0].
+        assert!(selected_connection_from(&conns, 0, "no-such-host").is_none());
+        // A stale row number clamps to the last visible result.
+        assert_eq!(
+            selected_connection_from(&conns, 99, "prod").map(|c| c.display_name.as_str()),
+            Some("Gamma")
+        );
     }
 
     #[test]

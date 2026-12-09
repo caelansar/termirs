@@ -110,7 +110,7 @@ pub use ratatui::{layout::Constraint, widgets::Row};
 pub struct TableListState {
     /// Currently selected row index (0-based)
     pub selected: usize,
-    /// Current search state (Off, On, or Applied)
+    /// Current search state (`Off` or live `On`)
     pub search: SearchState,
 }
 

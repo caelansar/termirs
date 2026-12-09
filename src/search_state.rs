@@ -1,81 +1,69 @@
-/// Represents the state of a search operation
+/// Represents the state of a search operation.
+///
+/// Search is always live: while the input is active, every keystroke
+/// immediately filters the visible results. There is no separate "apply"
+/// step, so `Off` and `On` are the only states.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SearchState {
-    /// Search is inactive (no query)
+    /// Search is inactive; no filter is applied.
     #[default]
     Off,
-    /// Search input is active (user is typing)
+    /// Search input is active and its query filters the results live.
     On { query: String },
-    /// Search query is applied (not editing, but filter is active)
-    Applied { query: String },
 }
 
 impl SearchState {
-    /// Create a new active search with an empty query
+    /// Create a new active search with an empty query.
     pub fn new_on() -> Self {
         Self::On {
             query: String::new(),
         }
     }
 
-    /// Create a new active search with the given query
+    /// Create a new active search with the given query.
     pub fn with_query(query: String) -> Self {
         Self::On { query }
     }
 
-    /// Check if search is active (on)
+    /// Check if the search input is active.
     pub fn is_on(&self) -> bool {
         matches!(self, Self::On { .. })
     }
 
-    /// Check if search is inactive (off)
+    /// Check if search is inactive.
     pub fn is_off(&self) -> bool {
         matches!(self, Self::Off)
     }
 
-    /// Get the search query if search is active or applied, otherwise return empty string
+    /// Get the current query, or an empty string when search is off.
     pub fn query(&self) -> &str {
         match self {
             Self::Off => "",
-            Self::On { query } | Self::Applied { query } => query.as_str(),
+            Self::On { query } => query.as_str(),
         }
     }
 
-    /// Get a mutable reference to the query if search is active (not applied)
+    /// Get a mutable reference to the query while the input is active.
     pub fn query_mut(&mut self) -> Option<&mut String> {
         match self {
-            Self::Off | Self::Applied { .. } => None,
+            Self::Off => None,
             Self::On { query } => Some(query),
         }
     }
 
-    /// Activate search with empty query
+    /// Activate search with an empty query.
     pub fn activate(&mut self) {
         *self = Self::On {
             query: String::new(),
         };
     }
 
-    /// Apply the current search query (transition from On to Applied)
-    /// If already applied or has empty query, deactivates instead
-    pub fn apply(&mut self) {
-        match self {
-            Self::On { query } if !query.is_empty() => {
-                let q = std::mem::take(query);
-                *self = Self::Applied { query: q };
-            }
-            _ => {
-                *self = Self::Off;
-            }
-        }
-    }
-
-    /// Deactivate search completely (clear query)
+    /// Deactivate search completely, clearing the query and its filter.
     pub fn deactivate(&mut self) {
         *self = Self::Off;
     }
 
-    /// Clear the query but keep search active
+    /// Clear the query but keep the input focused.
     pub fn clear_query(&mut self) {
         if let Self::On { query } = self {
             query.clear();

@@ -1307,12 +1307,23 @@ impl<B: Backend + Write> App<B> {
     ///
     /// Prefer this over `config.connections().get(app.current_selected())`: it
     /// keeps the filtered-view mapping in one place and makes it impossible to
-    /// accidentally index the unfiltered slice.
+    /// accidentally index the unfiltered slice. When the live search has no
+    /// results there is no highlighted connection at all, so return `None`
+    /// instead of silently falling back to the first connection.
     pub fn selected_connection(&self) -> Option<Connection> {
-        self.config
-            .connections()
-            .get(self.current_selected())
-            .cloned()
+        match &self.mode {
+            AppMode::ConnectionList(state) => crate::ui::connection::selected_connection_from(
+                self.config.connections(),
+                state.selected,
+                state.search.query(),
+            )
+            .cloned(),
+            _ => self
+                .config
+                .connections()
+                .get(self.current_selected())
+                .cloned(),
+        }
     }
 
     /// Mark that UI needs redrawing

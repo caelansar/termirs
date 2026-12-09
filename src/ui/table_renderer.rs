@@ -22,7 +22,7 @@ use ratatui::{
 /// - Filtering items based on search query
 /// - Rendering table with header and rows
 /// - Smart scrollbar visibility and positioning
-/// - Three-state footer (search active/applied/normal)
+/// - Footer that shows the focused live search input or normal hints
 ///
 /// # Arguments
 /// * `area` - The rectangular area to render the table in
@@ -185,19 +185,10 @@ fn render_scrollbar(frame: &mut Frame<'_>, table_area: Rect, selected: usize, to
 
 /// Render footer based on search state.
 ///
-/// Three possible states:
-/// 1. **Search Active (On)**: Shows "Search: " + query or placeholder
-/// 2. **Search Applied**: Shows "Searched: xxx" + hint to clear
-/// 3. **Normal Mode**: Shows keyboard hints + version
-///
-/// # Arguments
-/// * `frame` - The ratatui frame to render to
-/// * `footer_area` - The area for the footer
-/// * `search` - Current search state
-/// * `hints` - Keyboard hints to display in normal mode
+/// - **On**: the focused search input with a visible cursor and live query
+/// - **Off**: normal keyboard hints
 fn render_footer(frame: &mut Frame<'_>, footer_area: Rect, search: &SearchState, hints: &str) {
     if search.is_on() {
-        // Search mode: show search input with placeholder
         let mut spans = vec![Span::styled(
             "Search: ",
             Style::default()
@@ -206,36 +197,24 @@ fn render_footer(frame: &mut Frame<'_>, footer_area: Rect, search: &SearchState,
         )];
 
         if search.query().is_empty() {
+            spans.push(Span::styled("▌", Style::default().fg(Color::Cyan)));
             spans.push(Span::styled(
                 "Type to filter items",
                 Style::default().fg(Color::DarkGray).dim(),
             ));
         } else {
             spans.push(Span::raw(search.query()));
+            spans.push(Span::styled("▌", Style::default().fg(Color::Cyan)));
         }
+        spans.push(Span::styled(
+            "   ↑↓: Move   Enter: Select   Esc: Clear",
+            Style::default().fg(Color::DarkGray).dim(),
+        ));
 
         let search_line =
             Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::Reset));
         frame.render_widget(search_line, footer_area);
-    } else if matches!(search, SearchState::Applied { .. }) {
-        // Applied filter: show "Searched: xxx"
-        let search_line = Paragraph::new(Line::from(vec![
-            Span::styled(
-                "Searched: ",
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(search.query(), Style::default().fg(Color::Yellow)),
-            Span::styled(
-                "   Press Esc to clear",
-                Style::default().fg(Color::DarkGray).dim(),
-            ),
-        ]))
-        .style(Style::default().bg(Color::Reset));
-        frame.render_widget(search_line, footer_area);
     } else {
-        // Normal mode: show hints + version
         super::render_normal_footer(frame, footer_area, hints);
     }
 }

@@ -1,85 +1,67 @@
-/// Shared key event handlers for table components.
-///
-/// This module provides reusable key event handling for search and navigation,
-/// reducing code duplication across different table views.
+//! Shared key event handlers for table components.
+//!
+//! Search is live: the input keeps focus while typing and the visible results
+//! are filtered on every keystroke. There is no Enter-to-apply step.
+
 use crossterm::event::{KeyCode, KeyEvent};
 
+use crate::SearchState;
 use crate::ui::table::TableListState;
 
-/// Handle search-related key events.
+/// Handle text input for an active search box.
 ///
-/// Processes keyboard input when search is active (On) or applied:
-/// - **Char(c)**: Add character to search query and reset selection
-/// - **Backspace**: Remove last character from query and reset selection
-/// - **Esc**: Clear query (if non-empty) or deactivate search, reset selection
-/// - **Enter**: Apply the search filter
+/// Shared by the connection list and the file explorer so both behave the
+/// same way:
+/// - printable characters are appended to the query,
+/// - Backspace removes the last character,
+/// - Esc clears the query first, then deactivates search when it is empty.
 ///
-/// # Arguments
-/// * `state` - The table list state containing selection and search
+/// The search state stays `On` while editing, so the input keeps focus and
+/// the caller can keep filtering live. Navigation and Enter are deliberately
+/// left to the caller, which lets arrow keys move through the results.
 ///
-/// # Returns
-/// `true` if the event was handled, `false` otherwise
+/// Returns `true` when the key was consumed as search input.
+pub fn handle_search_input(search: &mut SearchState, key: KeyEvent) -> bool {
+    if !search.is_on() {
+        return false;
+    }
+
+    match key.code {
+        KeyCode::Char(c) => {
+            if let Some(query) = search.query_mut() {
+                query.push(c);
+            }
+            true
+        }
+        KeyCode::Backspace => {
+            if let Some(query) = search.query_mut() {
+                query.pop();
+            }
+            true
+        }
+        KeyCode::Esc => {
+            if !search.query().is_empty() {
+                search.clear_query();
+            } else {
+                search.deactivate();
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Handle search-related key events for a table list.
 ///
-/// # Example
-/// ```ignore
-/// use termirs::ui::table::TableListState;
-/// use termirs::key_event::KeyFlow;
-/// use crossterm::event::KeyEvent;
+/// On any query change the selection is reset to the first result so the
+/// highlight always points at a row that is actually visible.
 ///
-/// let mut state = TableListState::default();
-/// let key = KeyEvent::from(crossterm::event::KeyCode::Char('a'));
-/// let mut app = todo!();
-///
-/// if handle_search_keys(&mut state, key) {
-///     app.mark_redraw();
-///     return KeyFlow::Continue;
-/// }
-/// ```
+/// Returns `true` if the event was handled by the search input.
 pub fn handle_search_keys(state: &mut TableListState, key: KeyEvent) -> bool {
-    // Handle typing in search mode
-    if state.search.is_on() {
-        match key.code {
-            KeyCode::Char(c) => {
-                if let Some(query) = state.search.query_mut() {
-                    query.push(c);
-                }
-                state.reset_selection();
-                return true;
-            }
-            KeyCode::Backspace => {
-                if let Some(query) = state.search.query_mut() {
-                    query.pop();
-                }
-                state.reset_selection();
-                return true;
-            }
-            KeyCode::Esc => {
-                if !state.search.query().is_empty() {
-                    state.search.clear_query();
-                } else {
-                    state.search.deactivate();
-                }
-                state.reset_selection();
-                return true;
-            }
-            KeyCode::Enter => {
-                state.search.apply();
-                // Keep current selection when applying filter
-                return true;
-            }
-            _ => return false,
-        }
+    if handle_search_input(&mut state.search, key) {
+        state.reset_selection();
+        return true;
     }
-
-    // Handle Esc when search filter is applied (but not actively editing)
-    if matches!(state.search, crate::SearchState::Applied { .. }) {
-        if key.code == KeyCode::Esc {
-            state.search.deactivate();
-            state.reset_selection();
-            return true;
-        }
-    }
-
     false
 }
 
@@ -89,6 +71,9 @@ pub fn handle_search_keys(state: &mut TableListState, key: KeyEvent) -> bool {
 /// - **k** or **Up**: Scroll up (wraps to end)
 /// - **j** or **Down**: Scroll down (wraps to beginning)
 /// - **/**: Activate search mode and reset selection
+///
+/// These keys are handled even while the search input is active, so the user
+/// can move through the live results without leaving the input.
 ///
 /// # Arguments
 /// * `state` - The table list state containing selection and search
@@ -200,29 +185,52 @@ mod tests {
     }
 
     #[test]
-    fn test_search_keys_enter_applies_filter() {
-        let mut state = TableListState {
-            selected: 5,
-            search: SearchState::with_query("test".to_string()),
-        };
+    fn test_search_input_leaves_navigation_and_enter_to_caller() {
+        let mut search = SearchState::with_query("test".to_string());
 
-        assert!(handle_search_keys(&mut state, make_key(KeyCode::Enter)));
-        assert!(matches!(state.search, SearchState::Applied { .. }));
-        assert_eq!(state.selected, 5); // Selection preserved on apply
+        assert!(!handle_search_input(&mut search, make_key(KeyCode::Up)));
+        assert!(!handle_search_input(&mut search, make_key(KeyCode::Down)));
+        assert!(!handle_search_input(&mut search, make_key(KeyCode::Enter)));
+
+        // Focus is unchanged: typing still goes into the same query.
+        assert!(search.is_on());
+        assert!(handle_search_input(
+            &mut search,
+            make_key(KeyCode::Char('x'))
+        ));
+        assert_eq!(search.query(), "testx");
     }
 
     #[test]
-    fn test_search_keys_esc_clears_applied_filter() {
+    fn test_navigation_works_while_search_is_active() {
         let mut state = TableListState {
-            selected: 5,
-            search: SearchState::Applied {
-                query: "test".to_string(),
-            },
+            selected: 0,
+            search: SearchState::with_query("prod".to_string()),
         };
 
-        assert!(handle_search_keys(&mut state, make_key(KeyCode::Esc)));
-        assert!(state.search.is_off());
+        assert!(handle_navigation_keys(
+            &mut state,
+            make_key(KeyCode::Down),
+            3
+        ));
+        assert_eq!(state.selected, 1);
+        assert!(state.search.is_on(), "search input must keep focus");
+
+        assert!(handle_navigation_keys(&mut state, make_key(KeyCode::Up), 3));
         assert_eq!(state.selected, 0);
+        assert_eq!(state.search.query(), "prod");
+    }
+
+    #[test]
+    fn test_search_keys_enter_is_not_consumed() {
+        let mut state = TableListState {
+            selected: 2,
+            search: SearchState::with_query("prod".to_string()),
+        };
+
+        assert!(!handle_search_keys(&mut state, make_key(KeyCode::Enter)));
+        assert!(state.search.is_on());
+        assert_eq!(state.selected, 2);
     }
 
     #[test]

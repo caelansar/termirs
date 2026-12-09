@@ -239,10 +239,10 @@ fn draw_pane<F: ratatui_async_explorer::FileSystem>(
     // TODO: Show copy marker for files in copy mode
 }
 
-/// Draw the footer showing available keybindings
+/// Draw the footer showing available keybindings or the focused search input
 fn draw_footer(f: &mut Frame, area: Rect, copy_buffer: &[CopyOperation], search: &SearchState) {
     if search.is_on() {
-        // Search mode: show search input with placeholder
+        // Live search: keep the input visibly focused while results update.
         let mut spans = vec![Span::styled(
             "Search: ",
             Style::default()
@@ -251,33 +251,22 @@ fn draw_footer(f: &mut Frame, area: Rect, copy_buffer: &[CopyOperation], search:
         )];
 
         if search.query().is_empty() {
+            spans.push(Span::styled("▌", Style::default().fg(Color::Cyan)));
             spans.push(Span::styled(
                 "Type to filter files",
                 Style::default().fg(Color::DarkGray).dim(),
             ));
         } else {
             spans.push(Span::raw(search.query()));
+            spans.push(Span::styled("▌", Style::default().fg(Color::Cyan)));
         }
+        spans.push(Span::styled(
+            "   ↑↓: Move   Enter: Open   Esc: Clear",
+            Style::default().fg(Color::DarkGray).dim(),
+        ));
 
         let search_line =
             Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::Reset));
-        f.render_widget(search_line, area);
-    } else if matches!(search, crate::SearchState::Applied { .. }) {
-        // Applied filter: show "Searched: xxx"
-        let search_line = Paragraph::new(Line::from(vec![
-            Span::styled(
-                "Searched: ",
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(search.query(), Style::default().fg(Color::Yellow)),
-            Span::styled(
-                "   Press Esc to clear",
-                Style::default().fg(Color::DarkGray).dim(),
-            ),
-        ]))
-        .style(Style::default().bg(Color::Reset));
         f.render_widget(search_line, area);
     } else {
         let hint_text = if !copy_buffer.is_empty() {

@@ -8,6 +8,7 @@ use std::io::Write;
 use tracing::{debug, error, info};
 
 use super::KeyFlow;
+use super::table_handler::handle_search_input;
 use crate::AppEvent;
 use crate::app::apply_search_filter_to_explorer;
 use crate::async_ssh_client::HostFile;
@@ -249,82 +250,25 @@ pub async fn handle_file_explorer_key<B: Backend + Write>(
         ..
     } = &mut app.mode
     {
-        // Handle search mode first
-        if search.is_on() {
-            match key.code {
-                KeyCode::Char(c) => {
-                    // Append character to search query
-                    if let Some(query) = search.query_mut() {
-                        query.push(c);
-                    }
+        // Search input keeps focus while typing; every keystroke filters the
+        // active pane immediately. Navigation and Enter fall through to the
+        // normal handlers below so arrow keys can walk the live results.
+        if search.is_on() && handle_search_input(search, key) {
+            let filter = (!search.query().is_empty()).then(|| search.query().to_string());
+            let select_first = filter.is_some();
 
-                    // Apply the filter and select its first visible entry.
-                    // Guard on the *filtered* view: a query with no matches
-                    // empties `filtered_files` while `files` still holds `../`.
-                    match active_pane {
-                        ActivePane::Left => left_explorer
-                            .apply_search_filter(Some(search.query().to_string()), true),
-                        ActivePane::Right => apply_search_filter_to_explorer(
-                            remote_explorer,
-                            Some(search.query().to_string()),
-                            true,
-                        ),
+            if search.is_off() {
+                // Esc on an empty query exits search and clears both filters.
+                left_explorer.set_search_filter(None);
+                remote_explorer.set_search_filter(None);
+            } else {
+                match active_pane {
+                    ActivePane::Left => left_explorer.apply_search_filter(filter, select_first),
+                    ActivePane::Right => {
+                        apply_search_filter_to_explorer(remote_explorer, filter, select_first)
                     }
-                    app.mark_redraw();
-                    return KeyFlow::Continue;
-                }
-                KeyCode::Backspace => {
-                    // Remove last character from search query
-                    if let Some(query) = search.query_mut() {
-                        query.pop();
-                    }
-
-                    // Apply updated filter
-                    let filter = if search.query().is_empty() {
-                        None
-                    } else {
-                        Some(search.query().to_string())
-                    };
-
-                    let select_first = !search.query().is_empty();
-                    match active_pane {
-                        ActivePane::Left => {
-                            left_explorer.apply_search_filter(filter, select_first);
-                        }
-                        ActivePane::Right => {
-                            apply_search_filter_to_explorer(remote_explorer, filter, select_first);
-                        }
-                    }
-                    app.mark_redraw();
-                    return KeyFlow::Continue;
-                }
-                KeyCode::Enter => {
-                    // Apply search filter
-                    search.apply();
-                    app.mark_redraw();
-                    return KeyFlow::Continue;
-                }
-                KeyCode::Esc => {
-                    // Exit search mode
-                    search.deactivate();
-                    // Clear the filter when exiting
-                    left_explorer.set_search_filter(None);
-                    remote_explorer.set_search_filter(None);
-                    app.mark_redraw();
-                    return KeyFlow::Continue;
-                }
-                _ => {
-                    return KeyFlow::Continue;
                 }
             }
-        }
-
-        // Handle Esc when search filter is applied (but not actively editing)
-        if matches!(search, crate::SearchState::Applied { .. }) && key.code == KeyCode::Esc {
-            search.deactivate();
-            // Clear the filter
-            left_explorer.set_search_filter(None);
-            remote_explorer.set_search_filter(None);
             app.mark_redraw();
             return KeyFlow::Continue;
         }
@@ -386,6 +330,16 @@ pub async fn handle_file_explorer_key<B: Backend + Write>(
 
             // Navigation: Enter directory
             KeyCode::Right | KeyCode::Enter | KeyCode::Char('l') => {
+                // With a live search the explorer keeps the old `selected`
+                // index when nothing matches. Do not act on that stale entry.
+                let no_results = match active_pane {
+                    ActivePane::Left => left_explorer.filtered_files().is_empty(),
+                    ActivePane::Right => remote_explorer.filtered_files().is_empty(),
+                };
+                if no_results && search.is_on() {
+                    app.mark_redraw();
+                    return KeyFlow::Continue;
+                }
                 let result = match active_pane {
                     ActivePane::Left => left_explorer.handle(Input::Right).await,
                     ActivePane::Right => remote_explorer.handle(Input::Right).await,
@@ -426,6 +380,18 @@ pub async fn handle_file_explorer_key<B: Backend + Write>(
                     ActivePane::Left => ActivePane::Right,
                     ActivePane::Right => ActivePane::Left,
                 };
+                // A live query belongs to the focused pane. Move it to the
+                // newly active pane so the highlight and result list stay in
+                // sync with the search state.
+                let filter = (!search.query().is_empty()).then(|| search.query().to_string());
+                left_explorer.set_search_filter(None);
+                remote_explorer.set_search_filter(None);
+                match active_pane {
+                    ActivePane::Left => left_explorer.apply_search_filter(filter, true),
+                    ActivePane::Right => {
+                        apply_search_filter_to_explorer(remote_explorer, filter, true)
+                    }
+                }
                 app.mark_redraw();
             }
 
